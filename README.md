@@ -1,111 +1,140 @@
-# Denoising Astronomical Images with a Convolutional Autoencoder to Improve YOLO-Style Detection
+# Avoiding Output Collapse in Convolutional Denoising of Smart-Telescope Astronomical Images
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Python 3.8+](https://img.shields.io/badge/python-3.8+-blue.svg)](https://www.python.org/)
-[![TensorFlow](https://img.shields.io/badge/TensorFlow-2.x-FF6F00.svg?logo=TensorFlow&logoColor=white)](https://www.tensorflow.org/)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/)
+[![TensorFlow 2.18](https://img.shields.io/badge/TensorFlow-2.18-FF6F00.svg?logo=TensorFlow&logoColor=white)](https://www.tensorflow.org/)
 
-**Author:** Adrika Pradhan (B.Tech Computer Science, AI & ML, University of Petroleum and Energy Studies)
+**Author:** Adrika Pradhan, Università della Svizzera italiana (USI), Lugano, Switzerland
+
+Code, results and trained models for the paper. Every number below comes from
+[`results/results.csv`](results/results.csv) and [`results/summary.json`](results/summary.json),
+produced by one seeded run of [`denoising_experiments.ipynb`](denoising_experiments.ipynb).
+
+![Noisy input, non-local means, Res-U-Net-16 and clean reference for one test image](fig_teaser.png)
 
 ## At a glance
 
-- **Goal:** test whether denoising astronomical images with a convolutional autoencoder improves the output of a small YOLO-style detector.
-- **Pipeline:** two stages. A convolutional autoencoder is trained first to remove synthetic Gaussian noise. A YOLO-inspired detector is then trained on noisy images and, separately, on denoised images, and the two are compared.
-- **Data:** DeepSpaceYOLO images (galaxies, nebulae and other structures), resized to 128 x 128, with synthetic Gaussian noise (sigma = 0.2) added.
-- **Framework:** TensorFlow / Keras, trained from scratch (no pretrained weights).
-- **Status:** a small research study. The detection results use placeholder labels and should be read as a relative comparison, not as detection accuracy on real annotations (see [Limitations](#limitations)).
+- **Task:** remove synthetic Gaussian noise (σ = 0.2) from 4,259 smart-telescope images from
+  DeepSpaceYoloDataset, resized to 128 × 128.
+- **Finding 1, collapse:** a plain convolutional autoencoder collapses to an **all-black output** for
+  every input. Because 58 % of sky pixels are near-black, it still scores 21.96 dB PSNR, 5.3 dB
+  *above* the noisy input. Only SSIM (0.098, below the noisy input's 0.108) reveals the failure.
+- **Finding 2, recovery:** a residual U-Net (skip connections, noise-predicting output, batch
+  normalisation, fresh noise in every batch) avoids the collapse and reaches **30.68 dB PSNR and
+  0.710 SSIM**. That is 5.38 dB better than tuned non-local means, on 99.9 % of test images, and
+  about 16× faster per image.
+- **Lesson:** on dark-sky images, PSNR alone can rate a useless output well. Report SSIM too.
 
 ## Results
 
-| Metric | Value | Notes |
-|---|---|---|
-| PSNR (denoised vs. clean) | 27.52 dB | Test-set average |
-| SSIM (denoised vs. clean) | 0.88 | Test-set average |
-| Mean IoU, detector on noisy inputs | 0.51 | Placeholder labels |
-| Mean IoU, detector on denoised inputs | 0.69 | Placeholder labels |
+Test set: 852 images. Mean ± standard deviation over images.
 
-Comparison with other methods on the same test subset (values for the baselines are read from the comparison figure in the paper, so treat them as approximate):
+| Method | PSNR (dB) | SSIM | ms / image | Parameters |
+|---|---|---|---|---|
+| Noisy input (no denoising) | 16.62 ± 0.23 | 0.108 ± 0.060 | – | – |
+| Gaussian blur (σ = 2.0) | 22.72 ± 1.08 | 0.416 ± 0.106 | 0.37 | – |
+| Median filter (5 × 5) | 24.86 ± 1.68 | 0.340 ± 0.044 | 1.05 | – |
+| Non-local means (h = 40) | 25.30 ± 1.79 | 0.517 ± 0.136 | 55.19 | – |
+| Plain CAE (collapses) | 21.96 ± 3.18 | 0.098 ± 0.156 | 2.38 | 49,731 |
+| **Res-U-Net-16** | **30.68 ± 2.48** | **0.710 ± 0.078** | 3.46 | 119,267 |
+| Res-U-Net-32 | 29.85 ± 2.18 | 0.652 ± 0.065 | 4.39 | 473,539 |
 
-| Method | PSNR | SSIM | IoU |
-|---|---|---|---|
-| This work | 27.52 dB | 0.88 (highest) | 0.69 (highest) |
-| DnCNN | about 29 dB | lower | lower |
-| U-Net | about 28 dB | lower | lower |
-| Standard autoencoder | lower | lower | about 0.55 |
-| YOLOv1 | very low | very low | about 0.42 |
+- Filter settings were tuned on 300 validation images only, never on the test set.
+- Networks were timed on one NVIDIA Tesla T4 GPU (batch 64) and filters on the Kaggle CPU, so the
+  times compare practical throughput, not identical hardware.
 
-In short: the proposed model gives the highest SSIM and IoU in this comparison, while DnCNN and U-Net score higher on PSNR.
+![Per-image PSNR and SSIM distributions](results/fig_psnr_ssim_hist.png)
 
 ## Method
 
-### Data
-- DeepSpaceYOLO dataset: astronomical images with YOLO-format annotations, captured by Stellina and Vespera smart telescopes.
-- Images are loaded with OpenCV, resized to 128 x 128 and normalised to [0, 1].
-- Noisy inputs are created by adding Gaussian noise with a standard deviation of 0.2 to the clean images.
-- 80/20 train/test split, with 10% of the training portion used for validation.
+**Data.** DeepSpaceYoloDataset images (Stellina and Vespera smart telescopes), resized to 128 × 128
+with area interpolation and scaled to [0, 1]. Noisy inputs: `clip(clean + 0.2 · N(0, 1), 0, 1)`,
+drawn once with a fixed seed. Split 80/20 (`random_state=42`); the last 10 % of the training part is
+held out for validation, giving 3,066 / 341 / 852 train / validation / test images. The dataset's
+YOLO annotations are not used.
 
-### Denoising autoencoder
-- **Encoder:** Conv2D(32) and Conv2D(64), each with 3 x 3 kernels, ReLU and 'same' padding, each followed by 2 x 2 max pooling.
-- **Decoder:** two Conv2DTranspose layers (64, then 32 filters, stride 2), then a Conv2D(3) layer with sigmoid activation.
-- **Training:** MSE loss, Adam optimiser, learning rate 1e-3, 20 epochs, batch size 32.
+**Plain CAE (baseline).** Two Conv(3 × 3) + ReLU + max-pool stages, a 32 × 32 × 32 bottleneck, a
+mirrored upsampling decoder and a sigmoid output. MSE loss, Adam (lr 1e-3), batch 32, 20 epochs.
 
-### Detector
-- A small CNN with convolutional and max-pooling layers and a final 1 x 1 convolution with sigmoid activation.
-- Output is a 16 x 16 grid; each cell predicts 5 values (object presence, centre x and y, width, height).
-- The same detector is trained twice, once on noisy images and once on denoised images, using the same labels, and compared with mean IoU.
+**Res-U-Net (improved).** Four changes to the CAE:
+1. **Skip connections** (U-Net style) from each encoder level to the matching decoder level.
+2. **Residual output:** a 1 × 1 convolution predicts the noise, and the output is
+   `clip(noisy − predicted_noise, 0, 1)`.
+3. **Batch normalisation:** two Conv–BN–ReLU layers per level, with widths b, 2b, 4b.
+4. **Fresh noise every batch**, plus random flips and 90° rotations. Validation and test images keep
+   the same fixed noise as every other method.
 
-### Metrics
-- **PSNR** and **SSIM** compare denoised images to the clean originals.
-- **IoU** measures overlap between predicted and reference boxes.
-
-## Limitations
-
-Please read these before using or citing the numbers.
-
-- **Placeholder labels for detection.** The detector was trained with placeholder ("dummy") YOLO labels so that the noisy and denoised conditions could be compared under identical settings. The IoU values (0.51 and 0.69) therefore show the *relative* effect of denoising in this setup. They are not accuracy on real object annotations.
-- **Synthetic noise.** Noise is simulated Gaussian noise (sigma = 0.2), not real observational noise from atmosphere, cosmic rays or sensors.
-- **Two stages, not joint training.** The autoencoder and detector are trained one after the other. Joint end-to-end training is future work.
-- **Pixel metrics on dark images.** Astronomical images are mostly dark background, so PSNR and SSIM can be high even if faint objects are smoothed away. Inspect the difference images in the notebook for fine detail.
-- **Variation across the test set.** PSNR varies widely between images (roughly 10 to 30 dB in the per-image plot), so the average hides difficult cases.
-- **Baselines.** The comparison figure gives approximate values only, and baseline training details are not fully documented in this repository.
+Training: Adam (lr 1e-3, halved on plateau), early stopping (patience 8, at most 60 epochs) with
+best-weight restoration, mixed precision on the T4. Widths b = 16 and b = 32.
 
 ## Repository structure
 
 ```
 .
-├── research paper/arXiv_paper.tex                              # manuscript source (LaTeX)
-├── astronomical-image-processing-and-noise-reduction.ipynb     # notebook: training, evaluation, figures
+├── denoising_experiments.ipynb   # the experiment notebook (produces every result)
+├── paper/
+│   ├── paper_v2.tex              # manuscript source (LaTeX, IEEEtran)
+│   ├── references.bib
+│   └── fig_*.png                 # figures used in the paper
+├── results/
+│   ├── results.csv               # test-set summary table
+│   ├── per_image_scores.csv      # PSNR and SSIM for every test image and method
+│   ├── summary.json              # dataset sizes, tuned parameters, training details
+│   ├── loss_history*.csv         # training curves
+│   ├── test_files.csv            # which images form the test set
+│   ├── fig_*.png                 # figures written by the notebook
+│   └── *.keras                   # trained models (CAE, Res-U-Net-16, Res-U-Net-32)
 ├── LICENSE
 └── README.md
 ```
 
-## Reproducing the experiments
+## Reproducing the results
 
-1. **Environment:** Python 3.8+ and TensorFlow 2.x (tested with TensorFlow 2.10 or newer). The main libraries are TensorFlow/Keras, NumPy and OpenCV.
-2. **Data:** the DeepSpaceYOLO dataset is not included in this repository. Download it from its Zenodo release and place the images and YOLO-format annotations in a `data/` folder.
-3. **Run:** open `astronomical-image-processing-and-noise-reduction.ipynb` and run the cells in order. It trains the autoencoder, trains the detector on noisy and denoised inputs, and produces the metrics and figures.
+1. **Data:** download DeepSpaceYoloDataset from [Zenodo (record 8387071)](https://zenodo.org/records/8387071),
+   or attach it as a dataset input on Kaggle.
+2. **Run on Kaggle (recommended):** import `denoising_experiments.ipynb`, add the dataset as input,
+   select **GPU T4 × 2** and click **Save & Run All**. A full run takes about 20 minutes.
+3. **Run locally:** Python 3.10+, TensorFlow 2.18, OpenCV, scikit-image, scikit-learn, pandas,
+   matplotlib. Change `image_dir` in the data cell to your local `images/` folder.
 
-## Future work
+Seeds fix the noise, the split and the initialisation. GPU training is not bit-exact, so small
+differences between runs are expected. In an earlier run, the two Res-U-Net widths swapped order
+(by up to 0.8 dB), while the margin over non-local means stayed at about 5 dB.
 
-- Train the denoiser and detector jointly.
-- Replace placeholder labels with the real DeepSpaceYOLO annotations and report precision and recall alongside IoU.
-- Use realistic noise from real telescope observations.
-- Report results over several random seeds, and add ablations by noise level.
-- Compare against stronger baselines under identical training settings.
+## Limitations
+
+- **Synthetic noise only:** clipped Gaussian noise at one level, not real telescope noise (Poisson
+  shot noise, hot pixels, cosmic rays). The "clean" references are processed JPEGs, not noise-free
+  ground truth.
+- **Low resolution:** 128 × 128 removes much scientifically relevant fine structure.
+- **No ablation:** the four Res-U-Net changes are evaluated together, so this work does not show
+  which of them prevents the collapse.
+- **One saved run:** variance across seeds is not measured.
+- **No learned baselines:** DnCNN and U-Net are not retrained for comparison, and BM3D and wavelet
+  denoising are not yet included.
+- **No downstream task:** the effect on object detection is not measured.
 
 ## Citation
 
 ```bibtex
-@misc{pradhan_denoising_astronomical,
+@misc{pradhan2026collapse,
   author = {Pradhan, Adrika},
-  title  = {Denoising Astronomical Images with Convolutional Autoencoders to Improve YOLO-Based Object Detection},
-  year   = {YEAR},
-  note   = {Manuscript source in research paper/arXiv_paper.tex}
+  title  = {Avoiding Output Collapse in Convolutional Denoising of Smart-Telescope Astronomical Images},
+  year   = {2026},
+  note   = {Code: https://github.com/adriennie/Astronomical-Image-Processing}
 }
 ```
 
+When using the dataset, please also cite:
+O. Parisot, "DeepSpaceYoloDataset: Annotated astronomical images captured with smart telescopes,"
+*Data*, vol. 9, no. 1, p. 12, 2024. [doi:10.3390/data9010012](https://doi.org/10.3390/data9010012)
+
 ## Acknowledgments
 
-The author thanks the DeepSpaceYOLO dataset team and acknowledges the Luxembourg National Research Fund (FNR grant 15872557) for dataset development.
+This work began as a B.Tech project at the University of Petroleum and Energy Studies (UPES),
+Dehradun, India. Thanks to the creators of DeepSpaceYoloDataset. An AI assistant (Claude, Anthropic)
+was used to help restructure the experiment code and to draft and edit parts of the text. All
+experiments were run by the author, who checked every result.
 
 ## License and contact
 
