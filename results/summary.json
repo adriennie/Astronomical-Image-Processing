@@ -1,0 +1,36 @@
+{
+  "n_images": 4259,
+  "n_train": 3066,
+  "n_val": 341,
+  "n_test": 852,
+  "noise_sigma": 0.2,
+  "epochs": 20,
+  "batch": 32,
+  "lr": 0.001,
+  "params": 49731,
+  "final_train_loss": 0.009350490756332874,
+  "final_val_loss": 0.009673683904111385,
+  "train_time_s": 80.6,
+  "gaussian_sigma": 2.0,
+  "median_k": 5,
+  "nlm_h": 40,
+  "gpu": "[PhysicalDevice(name='/physical_device:GPU:0', device_type='GPU'), PhysicalDevice(name='/physical_device:GPU:1', device_type='GPU')]",
+  "mixed_precision": true,
+  "improved": {
+    "res_unet_16": {
+      "params": 119267,
+      "epochs_run": 60,
+      "best_epoch": 59,
+      "best_val_loss": 0.0010317551204934716,
+      "train_time_s": 170.7
+    },
+    "res_unet_32": {
+      "params": 473539,
+      "epochs_run": 36,
+      "best_epoch": 28,
+      "best_val_loss": 0.0012101895408704877,
+      "train_time_s": 257.3
+    }
+  },
+  "best_improved": "Residual U-Net, base=16 (improved)"
+}
