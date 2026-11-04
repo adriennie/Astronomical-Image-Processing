@@ -10,7 +10,7 @@ Code, results and trained models for the paper. Every number below comes from
 [`results/results.csv`](results/results.csv) and [`results/summary.json`](results/summary.json),
 produced by one seeded run of [`denoising_experiments.ipynb`](denoising_experiments.ipynb).
 
-![Noisy input, non-local means, Res-U-Net-16 and clean reference for one test image](fig_teaser.png)
+![Noisy input, non-local means, Res-U-Net-16 and clean reference for one test image](paper-results/fig_teaser.png)
 
 ## At a glance
 
