@@ -10,7 +10,7 @@ Code, results and trained models for the paper. Every number below comes from
 [`results/results.csv`](results/results.csv) and [`results/summary.json`](results/summary.json),
 produced by one seeded run of [`denoising_experiments.ipynb`](denoising_experiments.ipynb).
 
-![Noisy input, non-local means, Res-U-Net-16 and clean reference for one test image](paper-results/fig_teaser.png)
+![Noisy input, non-local means, Res-U-Net-16 and clean reference for one test image](paper/fig_teaser.png)
 
 ## At a glance
 
@@ -75,6 +75,7 @@ best-weight restoration, mixed precision on the T4. Widths b = 16 and b = 32.
 ├── paper/
 │   ├── paper_v2.tex              # manuscript source (LaTeX, IEEEtran)
 │   ├── references.bib
+│   ├── IEEEtran.cls              # IEEE LaTeX class
 │   └── fig_*.png                 # figures used in the paper
 ├── results/
 │   ├── results.csv               # test-set summary table

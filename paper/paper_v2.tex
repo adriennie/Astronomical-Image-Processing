@@ -1,0 +1,296 @@
+\pdfoutput=1
+\documentclass[conference]{IEEEtran}
+
+% ---------------------------------------------------------------------------
+% All numbers come from the saved Kaggle run of denoising_experiments.ipynb
+% (results/results.csv, results/summary.json, results/per_image_scores.csv),
+% published at https://github.com/adriennie/Astronomical-Image-Processing
+%
+% arXiv submission: primary category eess.IV, cross-list astro-ph.IM.
+% Upload: paper_v2.tex, paper_v2.bbl (from Overleaf: Logs and output files),
+% fig_teaser.png, fig_samples.png, fig_psnr_ssim_hist.png, fig_diff.png, fig_loss.png.
+% ---------------------------------------------------------------------------
+
+\usepackage[T1]{fontenc}
+\usepackage{graphicx}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{cite}
+\usepackage[table]{xcolor}
+\usepackage{microtype}
+\usepackage{siunitx}
+\sisetup{uncertainty-mode=separate, detect-weight=true, detect-family=true}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta}
+\definecolor{linkblue}{RGB}{0,62,116}
+\usepackage[colorlinks=true, linkcolor=linkblue, citecolor=linkblue, urlcolor=linkblue]{hyperref}
+
+\pagestyle{plain}
+
+\title{Avoiding Output Collapse in Convolutional Denoising of Smart-Telescope Astronomical Images}
+
+\author{\IEEEauthorblockN{Adrika Pradhan}
+\IEEEauthorblockA{Universit\`a della Svizzera italiana (USI), Lugano, Switzerland\\
+adrika.pradhan@usi.ch}}
+% ORCID: once registered at https://orcid.org, add a line such as
+%   ORCID: \href{https://orcid.org/0000-0000-0000-0000}{0000-0000-0000-0000}
+% inside \IEEEauthorblockA above, after the e-mail address.
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Images from consumer smart telescopes are dominated by dark sky background dark-sky background, which makes them noisy and for learned denoisers. 
+This paper compares classical filters with Convolutional networks that are trained from scratch on $4,259$ RGB images from DeepSpaceYoloDataset, with additional Gaussian noise ($\sigma=0.2$, $128\times128$ pixels) added to the dataset.
+The Convolutional Autoencoder gives an all-black output, with results of $21.96$ dB PSNR which is only $5.3$ dB more than the noisy input, and only $0.098$ SSIM, which is worse than doing nothing.
+
+Adding skip connections, a residual (noise-predicting) output, batch normalization, and fresh noise in every batch removes the collapse. A residual U-Net with $119k$ parameters reaches $30.68~dB$ PSNR and $0.710$ SSIM on $852$ test images. This is $5.38$~dB and $0.193$ SSIM better than tuned non-local means, better on $99.9\%$ of test images, and about $16$ times faster per image on a GPU. A four-times wider variant did not improve. The results also show that PSNR alone can rate a useless output well on dark-sky images, so SSIM should always be reported alongside it.
+\end{abstract}
+
+\begin{IEEEkeywords}
+image denoising, residual learning, U-Net, astronomical imaging, smart telescopes, SSIM
+\end{IEEEkeywords}
+
+% ===========================================================================
+\section{Introduction}
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_teaser.png}
+\caption{One test image (a nebula) with PSNR \& SSIM for the image. Non-local means removes the
+noise but also the faint stars and filament. The residual U-Net keeps both. This image is harder
+than average mean test-set scores are in Table~\ref{tab:results}.}
+\label{fig:teaser}
+\end{figure}
+
+Ground-based astronomical images are degraded by photon shot noise, sensor read noise, sky background and atmospheric effects. These degradations are especially strong for consumer \emph{smart telescopes}, which stack many short exposures with small apertures. Noise hides faint objects and makes later steps such as source detection less reliable.
+
+Classical filters (Gaussian, median) are fast but blur fine structure. Non-local means (NLM) \cite{buades2005nlm} preserves more detail, but it is slow and must be tuned to the noise level. Learned denoisers such as denoising autoencoders \cite{vincent2008extracting} and DnCNN
+\cite{zhang2017beyond} learn the mapping from noisy to clean images directly from data.
+
+Astronomical images have one unusual property: in the dataset used here, 58.4\% of clean pixels are below 0.05 on a $[0,1]$ scale. This paper shows that this property matters in practice. A plain autoencoder can lower its loss simply by predicting black everywhere, and PSNR rewards that failure.
+
+Contributions:
+\begin{itemize}
+  \item a controlled benchmark on DeepSpaceYoloDataset \cite{parisot2024deepspaceyolo}, with a fixed
+        noise model and split, and with classical baselines tuned on validation data only;
+  \item evidence that a plain convolutional autoencoder collapses to a constant black output on these
+        images, and that PSNR alone does not reveal it;
+  \item a residual U-Net that avoids the collapse and outperforms tuned NLM by 5.4~dB while running
+        about 16 times faster per image;
+  \item a public, seeded notebook that regenerates every number and figure in this paper.
+\end{itemize}
+
+% ===========================================================================
+\section{Related Work}
+\textbf{Classical denoising.} Linear smoothing and median filtering \cite{gonzalez2018digital} trade noise suppression against blur. NLM \cite{buades2005nlm} averages similar patches across the image
+and remains a strong baseline that needs no training.
+
+\textbf{Learned denoising.} Autoencoders learn compact representations of their input \cite{hinton2006reducing}. Training them to reconstruct clean inputs from corrupted ones yields denoising autoencoders \cite{vincent2008extracting}. DnCNN \cite{zhang2017beyond} predicts the noise residual instead of the clean image, and U-Net \cite{ronneberger2015u} adds skip connections from the encoder to the decoder. The improved model in this paper combines these two ideas.
+
+\textbf{Astronomical data.} DeepSpaceYoloDataset \cite{parisot2024deepspaceyolo,deepspaceyolo_zenodo}
+provides smart-telescope images of deep-sky objects with YOLO-format \cite{redmon2016you} annotations. It was built for object detection. Here it is used only as a source of real astronomical images; its annotations are not used.
+
+% ===========================================================================
+\section{Dataset and Noise Model}\label{sec:data}
+The Kaggle copy of the dataset used here contains 4,259 RGB images of $608\times608$ pixels. The Zenodo release lists 4,696. Each image is resized to $128\times128$ with area interpolation and scaled to $[0,1]$. The noisy input is : 
+\begin{equation}
+  X_n = \mathrm{clip}_{[0,1]}\!\left(X_c + \sigma\,\varepsilon\right),\quad
+  \varepsilon \sim \mathcal{N}(0, I),\ \sigma = 0.2,
+  \label{eq:noise}
+\end{equation}
+drawn once with a fixed seed. The images are split 80/20 into training and test sets (\texttt{random\_state}=42). The last 10\% of the training set is held out for validation and baseline tuning, which gives 3,066 training, 341 validation and 852 test images. The clean images are dark (mean intensity 0.060, with 58.4\% of pixels below 0.05), so clipping makes the effective noise non-Gaussian and positively biased in the background.
+
+% ===========================================================================
+\section{Methods}\label{sec:method}
+\textbf{Plain CAE.} The baseline network (Table~\ref{tab:arch}) has two $3\times3$ convolutions with ReLU, each followed by $2\times2$ max pooling, a $32\times32\times32$ bottleneck, and a mirrored decoder with nearest-neighbour upsampling and a sigmoid output. It has 49,731 parameters and no skip
+connections. It is trained to minimise the pixel-wise mean squared error : 
+\begin{equation}
+  \mathcal{L} = \frac{1}{HWC}\,\bigl\lVert X_c - f(X_n) \bigr\rVert_2^2
+\end{equation}
+using Adam \cite{kingma2015adam} (learning rate $10^{-3}$), a batch size of 32, and 20 epochs, with the same fixed noisy images in every epoch.
+
+\begin{table}[t]
+\centering
+\caption{Plain CAE architecture (input $128\times128\times3$).}
+\label{tab:arch}
+\begin{tabular}{@{}llr@{}}
+\toprule
+Layer & Output shape & Params \\
+\midrule
+Conv $3\times3$, 64, ReLU & $128\times128\times64$ & 1,792 \\
+MaxPool $2\times2$ & $64\times64\times64$ & 0 \\
+Conv $3\times3$, 32, ReLU & $64\times64\times32$ & 18,464 \\
+MaxPool $2\times2$ & $32\times32\times32$ & 0 \\
+Conv $3\times3$, 32, ReLU & $32\times32\times32$ & 9,248 \\
+Upsample $2\times$ & $64\times64\times32$ & 0 \\
+Conv $3\times3$, 64, ReLU & $64\times64\times64$ & 18,496 \\
+Upsample $2\times$ & $128\times128\times64$ & 0 \\
+Conv $3\times3$, 3, sigmoid & $128\times128\times3$ & 1,731 \\
+\midrule
+Total & & 49,731 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Residual U-Net (Res-U-Net).} The improved network makes four changes to the CAE:
+\begin{enumerate}
+  \item \emph{Skip connections} \cite{ronneberger2015u}: encoder features at $128^2$ and $64^2$ are concatenated into the decoder, so fine detail does not have to pass through the bottleneck.
+  \item \emph{Residual output} \cite{zhang2017beyond}: a $1\times1$ convolution predicts the noise $\hat N$, and the output is $\mathrm{clip}_{[0,1]}(X_n-\hat N)$. The identity mapping is easy to represent, so the network starts from the input rather than from black.
+  \item \emph{Batch normalisation}: each level uses two Conv--BN--ReLU layers, and the channel width doubles at each downsampling ($b$, $2b$, $4b$).
+  \item \emph{Fresh noise and augmentation}: the network is trained on clean images, with new noise (Eq. ��eq:noise) drawn for every batch and random flips and  rotations. Validation and test images keep the same fixed noise as every other method.
+\end{enumerate}
+Training uses Adam (learning rate $10^{-3}$, halved after 3 epochs without improvement, minimum $10^{-5}$), a batch size of 32, early stopping on validation loss (patience 8, at most 60 epochs) with restoration of the best weights, and mixed precision. Two widths are tested: $b=16$ (Res-U-Net-16, 119,267 parameters) and $b=32$ (Res-U-Net-32, 473,539 parameters). Fig.~\ref{fig:arch} shows the architecture.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+    font=\scriptsize, >={Stealth[length=1.6mm]},
+    blk/.style={draw=black!60, rounded corners=1.5pt, minimum width=1.45cm,
+                minimum height=0.62cm, align=center, fill=blue!7, inner sep=1.5pt},
+    io/.style={blk, fill=black!6},
+    op/.style={draw=black!60, circle, inner sep=0.8pt, fill=white, font=\footnotesize},
+    lab/.style={font=\tiny, text=black!70}]
+  % encoder (left), bottleneck (bottom), decoder (right)
+  \node[io]  (in)  {Noisy $X_n$\\$128^2{\times}3$};
+  \node[blk, below=0.38cm of in] (e1) {2$\times$Conv-BN-ReLU\\$b$ ch, $128^2$};
+  \node[blk, below=0.48cm of e1] (e2) {2$\times$Conv-BN-ReLU\\$2b$ ch, $64^2$};
+  \node[blk, below right=0.42cm and 0.30cm of e2] (bn) {2$\times$Conv-BN-ReLU\\$4b$ ch, $32^2$};
+  \node[blk, above right=0.42cm and 0.30cm of bn] (d2) {2$\times$Conv-BN-ReLU\\$2b$ ch, $64^2$};
+  \node[blk, above=0.48cm of d2] (d1) {2$\times$Conv-BN-ReLU\\$b$ ch, $128^2$};
+  \node[blk, above=0.38cm of d1, fill=orange!14] (nz) {$1{\times}1$ conv\\noise $\hat N$};
+  \node[op,  right=0.40cm of nz] (sub) {$-$};
+  \node[io,  right=0.40cm of sub, minimum width=1.25cm, fill=green!10] (out)
+        {$\mathrm{clip}_{[0,1]}$\\denoised};
+  % main path
+  \draw[->] (in) -- (e1);
+  \draw[->] (e1) -- node[lab, left] {max-pool} (e2);
+  \draw[->] (e2.south) |- node[lab, pos=0.25, left] {max-pool} (bn.west);
+  \draw[->] (bn.east) -| node[lab, pos=0.75, right] {upsample} (d2.south);
+  \draw[->] (d2) -- node[lab, right] {upsample} (d1);
+  \draw[->] (d1) -- (nz);
+  \draw[->] (nz) -- (sub);
+  \draw[->] (sub) -- (out);
+  % skip connections
+  \draw[->, dashed, black!55] (e1) -- node[lab, above] {concat} (d1);
+  \draw[->, dashed, black!55] (e2) -- node[lab, above] {concat} (d2);
+  % residual path
+  \draw[->, thick, black!55] (in.north) -- ++(0,0.32) -| node[lab, pos=0.25, above]
+        {identity (residual)} (sub.north);
+\end{tikzpicture}
+\caption{Res-U-Net: a two-level U-Net with skip connections (dashed) whose $1{\times}1$ output
+layer predicts the noise, which is subtracted from the input (residual path). $b=16$ or $32$.}
+\label{fig:arch}
+\end{figure}
+
+% ===========================================================================
+\section{Experimental Setup}
+\textbf{Classical baselines.} The networks are compared with (i) the noisy input itself, (ii) Gaussian blur, (iii) median filtering and (iv) OpenCV's colour non-local means \cite{buades2005nlm} (template window 7, search window 21). For each filter, the parameter that gives the highest mean PSNR on 300 validation images is selected: 
+Gaussian $\sigma\in\{0.5,1,1.5,2,3,4\}\rightarrow2.0$
+median $k\in\{3,5\}\rightarrow5$
+NLM $h\in\{10,20,\dots,60\}\rightarrow40$. 
+Test images are never used for tuning.
+
+\textbf{Metrics.} PSNR \cite{hore2010image} and SSIM \cite{wang2004image} are computed per test image against the clean image, using a data range of 1 and averaging SSIM over the RGB channels. The tables report the mean and standard deviation over the 852 test images.
+
+\textbf{Timing.} Run time is wall-clock time over the whole test set, divided by 852. The networks run on one NVIDIA Tesla T4 (batch size 64, after a warm-up batch). The filters run on the Kaggle CPU, one image at a time. The times therefore compare practical throughput, not identical hardware.
+
+% ===========================================================================
+\section{Results}\label{sec:results}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.92\textwidth]{fig_samples.png}
+\caption{Three test images. Columns: noisy input, non-local means, plain CAE, Res-U-Net-16 and clean reference. The plain CAE returns an all-black image for every input.}
+\label{fig:samples}
+\end{figure*}
+
+\begin{table}[t]
+\centering
+\caption{Test-set denoising quality (mean $\pm$ std, $n=852$) and run time per image.
+Best values in bold.}
+\label{tab:results}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}l
+  S[table-format=2.2(3)]
+  S[table-format=1.3(3)]
+  S[table-format=2.2]
+  r@{}}
+\toprule
+{Method} & {PSNR (dB)} & {SSIM} & {ms/img} & {Params} \\
+\midrule
+Noisy input     & 16.62 +- 0.23 & 0.108 +- 0.060 & {--}  & -- \\
+Gaussian blur   & 22.72 +- 1.08 & 0.416 +- 0.106 & 0.37  & -- \\
+Median filter   & 24.86 +- 1.68 & 0.340 +- 0.044 & 1.05  & -- \\
+Non-local means & 25.30 +- 1.79 & 0.517 +- 0.136 & 55.19 & -- \\
+\midrule
+Plain CAE       & 21.96 +- 3.18 & 0.098 +- 0.156 & 2.38  & 49.7k \\
+Res-U-Net-16    & \bfseries 30.68 +- 2.48 & \bfseries 0.710 +- 0.078 & 3.46 & 119.3k \\
+Res-U-Net-32    & 29.85 +- 2.18 & 0.652 +- 0.065 & 4.39  & 473.5k \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{The plain CAE collapses.} Its training loss stops changing after the second epoch, at 0.00935 for training and 0.00967 for validation, and stays there until epoch 20 (Fig.~\ref{fig:loss}).
+On the test set its output has a mean intensity of 0.0000, and its standard deviation across images is 0.0000. The corresponding values are 0.0596 and 0.0717 for the clean images. In other words, the
+sigmoid output has saturated, and the network returns an all-black image for every input (Fig.~\ref{fig:samples}). Because most pixels are dark sky, this constant output still scores 21.96~dB, 5.34~dB \emph{above} the noisy input. Only SSIM (0.098, below the noisy input's 0.108) shows
+that the output carries no structure.
+
+\textbf{Res-U-Net removes the collapse.} Both widths train steadily (Fig.~\ref{fig:loss}). Res-U-Net-16 was still improving slowly when it reached the 60-epoch limit, with its best validation loss of 0.00103 at epoch 59 (170.7~s). Res-U-Net-32 stopped early at epoch 36, with its best validation loss of 0.00121 at epoch 28 (257.3~s). Both are about eight to nine times lower than the plain CAE's plateau.
+
+\textbf{Comparison.} Table~\ref{tab:results} shows that Res-U-Net-16 outperforms the best classical filter, NLM, by 5.38~dB PSNR and 0.193 SSIM. It achieves a higher PSNR than NLM on 99.9\% of the 852 test images and a higher SSIM on 99.5\%. It beats the plain CAE on both metrics for every test image. It also processes an image about 16 times faster than NLM (3.46 against 55.19~ms). The wider Res-U-Net-32 does not help: with four times as many parameters, it is 0.83~dB and 0.058 SSIM worse and 27\% slower. Among the classical filters, the ranking depends on the metric: the median filter beats Gaussian blur on PSNR but not on SSIM. This is a further sign that the two metrics measure different things on these images.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_psnr_ssim_hist.png}
+\caption{Distribution of per-image PSNR (left) and SSIM (right) over the 852 test images for the
+noisy input, the plain CAE and Res-U-Net-16.}
+\label{fig:hist}
+\end{figure}
+
+Fig.~\ref{fig:samples} shows typical outputs. The CAE column is uniformly black. NLM removes the background noise but also erases most faint stars and smears the nebula in the third row into a diffuse glow. Res-U-Net-16 recovers nearly all the stars visible in the clean image and keeps the filament structure of the nebula. Its output is still visibly softer than the reference: the finest filament detail and some colour (the green--blue component of the nebula) are lost.
+
+Fig.~\ref{fig:hist} shows the per-image distributions. Res-U-Net-16's PSNR distribution lies entirely to the right of the noisy input's: its worst image scores 24.30~dB, against a best of 17.01~dB for any noisy input. The CAE's SSIM concentrates near zero, while most Res-U-Net-16 images fall between about 0.55 and 0.9.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_diff.png}
+\caption{Absolute error $|X_c-\hat X_c|$ (mean over channels) for one test image, plain CAE (left) and Res-U-Net-16 (right), on the same colour scale.}
+\label{fig:diff}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.85\columnwidth]{fig_loss.png}
+\caption{Training and validation MSE (log scale): the plain CAE plateaus after epoch 2, while Res-U-Net-16 keeps improving up to the 60-epoch limit.}
+\label{fig:loss}
+\end{figure}
+
+For the plain CAE, the error map in Fig.~\ref{fig:diff} is simply the clean image itself, because the prediction is zero, so every star appears as an error. For Res-U-Net-16, the remaining error is small and spread across the frame, with faint ring-like residuals around the brightest stars.
+
+% ===========================================================================
+\section{Limitations}
+\begin{itemize}
+  \item \textbf{Synthetic noise.} Only clipped additive Gaussian noise with one known $\sigma$ is tested. Real telescope noise (Poisson shot noise, hot pixels, cosmic rays, gradients) is not modelled. The ``clean'' references are themselves processed smart-telescope JPEGs, not noise-free ground truth.
+  \item \textbf{Resolution.} Downscaling from $608\times608$ to $128\times128$ removes much of the fine structure that matters scientifically.
+  \item \textbf{No ablation.} The four changes in Res-U-Net are evaluated together, so this paper does not show which of them prevents the collapse. Published DnCNN and U-Net models are not retrained for comparison.
+  \item \textbf{Run-to-run variation.} Each reported number comes from one saved run with fixed seeds. GPU training is not bit-exact, though: in an earlier run of the same code, the two Res-U-Net widths swapped order (differences up to 0.8 dB). The 5 dB margin over NLM is far larger than this variation, but the difference between the two widths is not.
+  \item \textbf{Training budget.} Res-U-Net-16 reached the 60-epoch limit while still improving lightly, so longer training might improve it further.
+  \item \textbf{Timing.} The networks run on a GPU and the filters on a CPU, so the speed comparison reflects practical throughput rather than equal hardware.
+  \item \textbf{Downstream tasks.} The effect of denoising on object detection is not measured.
+\end{itemize}
+
+% ===========================================================================
+\section{Conclusion and Future Work}
+On dark-sky smart-telescope images, a plain convolutional autoencoder trained with MSE collapses to an all-black output, and PSNR alone does not reveal the failure. A residual U-Net with 119k parameters, trained from scratch with fresh noise in every batch, avoids the collapse and reaches 30.68~dB and 0.710 SSIM. This outperforms tuned non-local means by 5.38~dB on 99.9\% of test images while running about 16 times faster per image. Future work will (i) use realistic, signal-dependent
+noise and several noise levels, (ii) run an ablation of the four changes and repeat training over several seeds, (iii) compare against DnCNN and U-Net trained under identical conditions, and (iv) test whether denoising improves object detection \cite{redmon2016you} with the dataset's YOLO annotations, measured by IoU and mAP.
+
+\section*{Code and Data Availability}
+The notebook, results files and trained models are available at \url{https://github.com/adriennie/Astronomical-Image-Processing}. The dataset is available from Zenodo \cite{deepspaceyolo_zenodo}.
+
+\section*{Acknowledgment}
+This work began as a B.Tech project at the University of Petroleum and Energy Studies (UPES), Dehradun, India. The author thanks the creators of DeepSpaceYoloDataset. An AI assistant (Claude, Anthropic) was used to help restructure the experiment code and to draft and edit parts of the text. All experiments were run by the author, and the author checked every result, figure and statement and takes full responsibility for the content.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}
